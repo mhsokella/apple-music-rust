@@ -178,8 +178,8 @@ impl App {
         )
     }
 
-    /// Whether the device is used by this program alone, to receive the samples of the
-    /// songs as they are.
+    /// Whether the device is used by this program alone, at the rate of the songs. Their
+    /// samples arrive as they are only with Bit-perfect, not with Match Sample Rate.
     pub(crate) fn is_direct(&self) -> bool {
         self.services.config.lock().audio.output_mode.is_exclusive()
     }
@@ -193,7 +193,19 @@ impl App {
     }
 
     fn toggle_bit_perfect(&mut self) -> Task<Message> {
-        let direct = !self.is_direct();
+        let on = !self.services.config.lock().audio.is_bit_perfect();
+        self.set_direct(on, false)
+    }
+
+    fn toggle_match_rate(&mut self) -> Task<Message> {
+        let on = !self.services.config.lock().audio.matches_rate();
+        self.set_direct(on, on)
+    }
+
+    /// Takes the device for this program alone or gives it back, with the effects or
+    /// without: each of the two switches turns the other one off.
+    fn set_direct(&mut self, direct: bool, effects: bool) -> Task<Message> {
+        let before = self.open_mode();
         self.forget_transition();
         let device = {
             let mut config = self.services.config.lock();
@@ -202,11 +214,17 @@ impl App {
             } else {
                 am_config::OutputMode::Shared
             };
+            config.audio.exclusive_effects = effects;
             config.audio.device.clone()
         };
         self.preloader
             .invalidate_mismatched(&self.preload_context());
         let mode = self.open_mode();
+        if mode == before {
+            // Same devices, and the song is already in its own format.
+            self.services.engine.reconfigure(mode, effects, device);
+            return Task::none();
+        }
         // The two modes call the same device in two ways; the name is what they share.
         let name = device.as_deref().and_then(|key| {
             let known = am_output::chosen(&self.devices, key);
@@ -248,10 +266,14 @@ impl App {
         let find = |wanted: Option<&str>| am_output::chosen(&self.devices, wanted?);
         let same = find(name.as_deref()).or_else(|| find(key.as_deref()));
         let device = same.map(|device| device.key.clone());
-        self.services.config.lock().audio.device = device.clone();
+        let effects = {
+            let mut config = self.services.config.lock();
+            config.audio.device = device.clone();
+            config.audio.exclusive_effects
+        };
         self.preloader
             .invalidate_mismatched(&self.preload_context());
-        self.services.engine.reconfigure(mode, device);
+        self.services.engine.reconfigure(mode, effects, device);
         if !self.is_direct() {
             return Task::none();
         }
@@ -339,6 +361,7 @@ impl App {
                 return self.reopen_in(format);
             }
             Message::ToggleBitPerfect => return self.toggle_bit_perfect(),
+            Message::ToggleMatchRate => return self.toggle_match_rate(),
             Message::OutputsChanged {
                 mode,
                 key,
@@ -539,6 +562,51 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn match_sample_rate_asks_for_the_rates_of_the_device() {
+        use am_output::{DeviceFormat, DeviceInfo, OpenMode};
+        let (mut app, _) = App::new(crate::glass::preview_tests::services().await);
+        let rates = [44_100, 96_000];
+        let format = |rate| DeviceFormat::new(am_core::SampleKind::S24, rate, 2);
+        let dac = DeviceInfo {
+            key: "dac".into(),
+            name: "DAC".into(),
+            is_default: true,
+            formats: rates.map(format).to_vec(),
+            max_channels: 2,
+            exclusive_capable: true,
+            open_modes: vec![OpenMode::Shared, OpenMode::Exclusive],
+        };
+        let found = |mode| Message::OutputsChanged {
+            mode,
+            key: None,
+            name: None,
+            result: Ok(vec![dac.clone()]),
+        };
+        let any = am_applemusic::Choice::from(app.config().apple_music.format);
+        drop(app.update(found(OpenMode::Shared)));
+        let shared = app.preload_context();
+        assert_eq!(shared.choice(), any);
+
+        // The tasks that enumerate devices are left unstarted.
+        drop(app.update(Message::ToggleMatchRate));
+        assert_ne!(app.preload_context(), shared);
+        drop(app.update(found(OpenMode::Exclusive)));
+        let matching = app.preload_context();
+        assert_eq!(matching.choice(), any.at_rates(rates));
+        assert_ne!(matching.choice(), any);
+
+        drop(app.update(Message::ToggleBitPerfect));
+        assert_eq!(app.preload_context(), matching);
+        drop(app.update(Message::ToggleMatchRate));
+        assert_eq!(app.preload_context(), matching);
+
+        drop(app.update(Message::ToggleMatchRate));
+        drop(app.update(found(OpenMode::Shared)));
+        assert_eq!(app.preload_context(), shared);
+        app.services.engine.shutdown();
+    }
 
     #[tokio::test]
     async fn listening_resolves_the_same_song_in_every_period() {

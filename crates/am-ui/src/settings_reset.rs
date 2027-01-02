@@ -121,7 +121,12 @@ impl App {
                 let output = if before.audio.output_mode != audio.output_mode {
                     // The mode change carries the selected device into its async
                     // reply. Ask for the default before it captures the old key.
-                    self.services.config.lock().audio.device = audio.device;
+                    {
+                        let current = &mut self.services.config.lock().audio;
+                        current.device = audio.device;
+                        // As if it was Bit-perfect, which turns off either of the two.
+                        current.exclusive_effects = audio.exclusive_effects;
+                    }
                     self.update(Message::ToggleBitPerfect)
                 } else if before.audio.device != audio.device {
                     self.update(Message::SelectDevice(audio.device))
@@ -146,10 +151,12 @@ impl App {
                     current.preamp = audio.preamp;
                     current.preamp_fit = audio.preamp_fit;
                     current.even_volume = audio.even_volume;
+                    current.mono_audio = audio.mono_audio;
                     current.genre_equalizer = audio.genre_equalizer;
                     // SoundMsg::Effect would edit the current song's override.
                     current.effect = audio.effect;
                 }
+                self.sound.presets = Default::default();
                 self.follow_effect();
                 self.update_sound(SoundMsg::Points(audio.equalizer_points))
             }
@@ -188,6 +195,7 @@ mod tests {
     use crate::song_sound::Sleep;
     use am_config::{AudioConfig, DesignStyle, MixLength, OutputMode, Transition};
     use am_core::effect::{Effect, SavedEffect};
+    use am_core::equalizer::{SavedBands, SavedFilters};
 
     fn song(id: &str) -> am_core::Track {
         serde_json::from_value(serde_json::json!({
@@ -271,13 +279,26 @@ mod tests {
             name: "Night".into(),
             effect: own,
         };
+        let bands = SavedBands {
+            name: "Car".into(),
+            preamp: -2.0,
+            gains: [1.0; 10],
+        };
+        let filters = SavedFilters {
+            name: "Studio".into(),
+            preamp: -4.0,
+            points: vec![Default::default()],
+        };
         {
             let audio = &mut app.services.config.lock().audio;
             audio.effect = Effect::new(1.2, 0.2);
             audio.effects.push(saved.clone());
+            audio.band_presets.push(bands.clone());
+            audio.filter_presets.push(filters.clone());
             audio.preamp = -3.0;
             audio.preamp_fit = true;
             audio.even_volume = true;
+            audio.mono_audio = true;
             audio.volume = 0.4;
         }
         let _ = app.reset_settings(Page::Effects);
@@ -286,6 +307,8 @@ mod tests {
             AudioConfig {
                 volume: 0.4,
                 effects: vec![saved],
+                band_presets: vec![bands],
+                filter_presets: vec![filters],
                 ..AudioConfig::default()
             }
         );
@@ -318,6 +341,31 @@ mod tests {
                 ..AudioConfig::default()
             }
         );
+        app.services.engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn bit_perfect_and_match_sample_rate_turn_each_other_off() {
+        let (mut app, _) = App::new(services().await);
+        let on = |app: &App| {
+            let audio = app.config().audio;
+            (audio.is_bit_perfect(), audio.matches_rate())
+        };
+        // The tasks that enumerate devices are left unstarted.
+        assert_eq!(on(&app), (false, false));
+        drop(app.update(Message::ToggleMatchRate));
+        assert_eq!(on(&app), (false, true));
+        drop(app.update(Message::ToggleBitPerfect));
+        assert_eq!(on(&app), (true, false));
+        drop(app.update(Message::ToggleMatchRate));
+        assert_eq!(on(&app), (false, true));
+        drop(app.update(Message::ToggleMatchRate));
+        assert_eq!(on(&app), (false, false));
+        assert_eq!(app.config().audio, AudioConfig::default());
+
+        drop(app.update(Message::ToggleMatchRate));
+        drop(app.reset_settings(Page::Quality));
+        assert_eq!(app.config().audio, AudioConfig::default());
         app.services.engine.shutdown();
     }
 

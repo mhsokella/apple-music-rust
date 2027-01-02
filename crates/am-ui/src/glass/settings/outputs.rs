@@ -236,6 +236,8 @@ mod tests {
             services.config.lock().audio.device = Some("test-18".to_owned());
             run(&mut host, &[]);
             save(&host, w, h, "selected");
+            // The key moved the page under the menu too, where it is longer than the window.
+            run(&mut host, &[Event::Scroll(vec2(0., 2000.))]);
             let open = chooser(&host);
             run(&mut host, &open);
             selected(&host, "Virtual Speakers 18");

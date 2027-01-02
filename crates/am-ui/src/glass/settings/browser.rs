@@ -105,8 +105,15 @@ impl Hit {
             "Transparency" => config.ui.design != am_config::DesignStyle::Solid,
             "Fade Length" => config.audio.transition == am_config::Transition::Fade,
             "Mix Length" => config.audio.transition == am_config::Transition::AutoMix,
-            "Preamp" | "Equalizer type" | "Make room for peaks" => config.audio.equalizer_on,
-            "Preset" => config.audio.equalizer_on && !config.audio.equalizer_expert,
+            "Preamp" | "Equalizer type" | "Make room for peaks" | "Preset" => {
+                config.audio.equalizer_on
+            }
+            "Copy to Professional" => config.audio.equalizer_on && !config.audio.equalizer_expert,
+            "Export Profile" => {
+                crate::local_editor::SAVES
+                    && config.audio.equalizer_on
+                    && config.audio.equalizer_expert
+            }
             "Profiles" => config.audio.equalizer_on && config.audio.equalizer_expert,
             "Look for New Songs" => !app.library.local_folders.is_empty(),
             "Only for this song" => app.now.is_some() && !app.on_radio(),
@@ -179,16 +186,25 @@ fn find(query: &str) -> Vec<Hit> {
                 "Sleep Timer",
                 "Blocked from Stations",
             ],
-            Quality => &["Song Format", "Audio Output", "Bit-perfect", "Volume Step"],
+            Quality => &[
+                "Song Format",
+                "Audio Output",
+                "Bit-perfect",
+                "Match Sample Rate",
+                "Volume Step",
+            ],
             Effects => &[
                 "Even volume",
+                "Mono Audio",
                 "Equalizer by Genre",
                 "Equalizer",
                 "Equalizer type",
                 "Preamp",
                 "Make room for peaks",
                 "Preset",
+                "Copy to Professional",
                 "Profiles",
+                "Export Profile",
                 "Effects",
                 "Speed and pitch",
                 "Reverb",
@@ -274,12 +290,14 @@ fn find(query: &str) -> Vec<Hit> {
                 "Song Format" => "lossless hi-res alac aac dolby atmos format",
                 "Audio Output" => "speakers devices dac headphones",
                 "Bit-perfect" => "exclusive wasapi",
+                "Match Sample Rate" => "exclusive wasapi khz frequency equalizer eq effects",
                 "Song Transitions" => "automix crossfade fade transition between songs",
                 "Fade Length" => "crossfade duration",
                 "Mix Length" => "automix duration medium automatic",
                 "Gapless Playback" => "gapless seamless transition silence",
                 "Preload Next Songs" => "preload prefetch buffer cache next memory",
                 "Equalizer" => "eq bass equaliser filters late night dynamic range compression drc",
+                "Mono Audio" => "mono downmix stereo combine channels accessibility single ear",
                 "Preset" => "late night drc",
                 "Language" => "english",
                 "Remember Library" => "startup cache playlists songs",
@@ -803,6 +821,9 @@ mod tests {
         assert!(find("late night")
             .iter()
             .any(|hit| hit.page == Page::Effects && hit.key == Some("Preset")));
+        assert!(find("mono downmix")
+            .iter()
+            .any(|hit| hit.page == Page::Effects && hit.key == Some("Mono Audio")));
         for (term, page, key) in [
             ("tasti laterali", Page::Shortcuts, "Mouse Side Buttons"),
             ("mouse back", Page::Shortcuts, "Mouse Side Buttons"),
@@ -937,12 +958,14 @@ mod tests {
 
         let preset = find("preset")[0];
         let profiles = find("profiles")[0];
+        let copy = find("copy to professional")[0];
         assert!(!preset.available(&app, &config));
         config.audio.equalizer_on = true;
         assert!(preset.available(&app, &config));
-        assert!(!profiles.available(&app, &config));
+        assert!(!profiles.available(&app, &config) && copy.available(&app, &config));
         config.audio.equalizer_expert = true;
-        assert!(!preset.available(&app, &config));
+        // Both types have presets.
+        assert!(preset.available(&app, &config) && !copy.available(&app, &config));
         assert!(profiles.available(&app, &config));
         app.services.engine.shutdown();
     }

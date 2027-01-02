@@ -78,6 +78,10 @@ While a song plays, the line under the switch says **Intact** or **Not intact**,
 It has been checked sample by sample on virtual devices on all three systems, at 44.1, 96 and 192 kHz in 16 and
 24 bit, but not yet on a physical sound card. On macOS, songs with 32-bit samples are not exact.
 
+**If you want the equalizer too**, switch on **Match Sample Rate** instead, just below. The app still takes the sound card
+and sets it to the rate of each song, but the equalizer, effects and even volume work. They change the samples, so this is not
+bit-perfect. Turning on one of the two switches turns the other off.
+
 ### Dolby Atmos, on headphones
 
 Pick **Dolby** as the song format and songs with a Dolby Atmos mix play in the version Apple prepares for headphones:

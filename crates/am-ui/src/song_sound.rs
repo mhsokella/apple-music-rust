@@ -47,7 +47,10 @@ pub enum SoundMsg {
     Paste,
     /// The text of a profile, unless none was chosen.
     Profile(Option<String>),
+    /// The equalizers the user saved.
+    Preset(crate::eq_presets::PresetMsg),
     ToggleEven,
+    ToggleMonoAudio,
     Effect(Effect),
     /// The effect belongs to the current song alone, or to all.
     EffectOfSong(bool),
@@ -173,6 +176,7 @@ pub(crate) struct SongSound {
     kept: Option<Instant>,
     changed: bool,
     timer: Option<Timer>,
+    pub(crate) presets: crate::eq_presets::Presets,
     /// The songs that have an effect of their own.
     effects: HashMap<String, Effect>,
     /// The library has to be read again.
@@ -180,7 +184,7 @@ pub(crate) struct SongSound {
 }
 
 impl App {
-    fn tone(&self) -> Tone {
+    pub(crate) fn tone(&self) -> Tone {
         let audio = &self.services.config.lock().audio;
         Tone {
             equalizer: audio.equalizer_on.then(|| {
@@ -195,6 +199,7 @@ impl App {
             level: audio.even_volume,
             late_night: audio.equalizer_on
                 && audio.equalizer_preset == am_config::EqualizerPreset::LateNight,
+            mono_mix: audio.mono_audio,
         }
     }
 
@@ -448,15 +453,17 @@ impl App {
                     ),
                 };
                 self.notify(rust_glass::icon::Icon::Check, text);
-                let audio = &mut self.services.config.lock().audio;
-                audio.preamp = profile.preamp.clamp(-Point::GAIN, Point::GAIN);
-                audio.equalizer_points = profile.points;
-                audio.equalizer_preset = am_config::EqualizerPreset::None;
-                (audio.equalizer_on, audio.equalizer_expert) = (true, true);
+                self.apply_filters(profile.preamp, profile.points);
+                return Task::none();
             }
+            SoundMsg::Preset(message) => return self.update_presets(message),
             SoundMsg::ToggleEven => {
                 let audio = &mut self.services.config.lock().audio;
                 audio.even_volume = !audio.even_volume;
+            }
+            SoundMsg::ToggleMonoAudio => {
+                let audio = &mut self.services.config.lock().audio;
+                audio.mono_audio = !audio.mono_audio;
             }
             SoundMsg::Effect(effect) => return self.change_effect(effect.sane()),
             SoundMsg::EffectOfSong(only) => {
@@ -858,6 +865,23 @@ mod tests {
             am_config::EqualizerPreset::None
         );
         assert!(!app.tone().late_night);
+
+        app.services.engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn mono_audio_toggle_updates_tone_and_config() {
+        let mut app = app().await;
+        assert!(!app.config().audio.mono_audio);
+        assert!(!app.tone().mono_mix);
+
+        let _ = app.update_sound(SoundMsg::ToggleMonoAudio);
+        assert!(app.config().audio.mono_audio);
+        assert!(app.tone().mono_mix);
+
+        let _ = app.update_sound(SoundMsg::ToggleMonoAudio);
+        assert!(!app.config().audio.mono_audio);
+        assert!(!app.tone().mono_mix);
 
         app.services.engine.shutdown();
     }

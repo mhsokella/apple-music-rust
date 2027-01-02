@@ -9,6 +9,7 @@
 //! | [`gain`] | volume and crossfade arithmetic |
 //! | [`tone`] | equalizer, even loudness and the rules of a song |
 //! | [`late_night`] | zero-allocation soft-knee dynamic range compressor and safety limiter |
+//! | [`mono`] | zero-allocation smoothed stereo-to-mono downmix |
 //! | [`levels`] | how loud each band is, for the interface |
 //! | [`sing`] | the singer turned down while the song plays |
 //! | [`blend`] | the mix of two songs, made before it is heard |
@@ -28,6 +29,7 @@ pub mod late_night;
 pub mod levels;
 mod limiter;
 mod matched;
+pub mod mono;
 mod orbit;
 pub mod resample;
 pub mod ring;

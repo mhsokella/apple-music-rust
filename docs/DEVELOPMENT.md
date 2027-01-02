@@ -128,7 +128,8 @@ logged. Unknown keys are rejected, so a typo doesn't go unnoticed. The schema is
 
 | Key | Default | Meaning |
 |---|---|---|
-| `output_mode` | `shared` | `shared` for the system mixer, `exclusive` for bit-perfect output |
+| `output_mode` | `shared` | `shared` for the system mixer, `exclusive` for *Bit-perfect* and *Match Sample Rate* |
+| `exclusive_effects` | `false` | with `exclusive`, `true` is *Match Sample Rate*: the equalizer and effects are heard, and it isn't bit-perfect |
 | `mode` | `pure-lossless` | `pure-lossless` or `automix` |
 | `volume` | `1.0` | digital gain, not the position of the slider, which is logarithmic; 1.0 leaves the samples alone |
 | `volume_step` | `0.05` | part of the volume slider moved by the mouse wheel and shortcuts, from 0.01 to 0.5 |
@@ -445,6 +446,10 @@ Engine::load(source)
 In exclusive mode, the *Bit-perfect* switch of the settings, `DirectPacker` hands the decoded
 samples to the device without passing from the mixer: equalizer, effects, even volume and
 transitions don't apply. The device is given back when the music pauses.
+
+*Match Sample Rate* (`exclusive_effects`) opens the same exclusive output at the rate of the song, but
+with `MixerPacker`: equalizer, effects, even volume and limiter apply, transitions don't. The path
+has `Limitation::Processed`, so it is never reported as bit-perfect.
 
 - With *System Default* the song moves when the default output of the system changes. A chosen
   device stays. `DefaultWatch` listens for it: Windows notifies us; on Linux the sound server

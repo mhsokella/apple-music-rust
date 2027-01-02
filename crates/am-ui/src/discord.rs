@@ -66,7 +66,7 @@ fn static_time(app: &App, show_time: bool) -> Progress {
 }
 
 fn playback_speed(app: &App) -> f32 {
-    if app.path.caps.is_some_and(|caps| caps.exclusive) {
+    if app.path.skips_effects() {
         1.0
     } else {
         app.effect().speed

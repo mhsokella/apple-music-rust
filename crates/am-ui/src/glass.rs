@@ -112,6 +112,7 @@ mod connect;
 mod discord;
 mod downloads;
 mod effects;
+mod eq_presets;
 mod equalizer;
 mod form;
 mod full_screen;
@@ -2324,6 +2325,7 @@ impl AppTrait for GlassApp {
         let asking_about_data = self.draw_data_move(ctx, &shared.lock());
         let asking_about_folder = self.draw_folder_question(ctx, &shared.lock());
         let pairing_connect = self.draw_connect_pairing(ctx, &shared.lock());
+        let asking_about_preset = self.draw_preset_question(ctx, &shared.lock());
         if pasted && !confirming_playlist_delete && !confirming_track_delete {
             self.paste_cover(&shared.lock(), words);
         }
@@ -2335,6 +2337,7 @@ impl AppTrait for GlassApp {
             && !asking_about_data
             && !asking_about_folder
             && !pairing_connect
+            && !asking_about_preset
         {
             let scene = if self.big_player.open {
                 side_buttons::Scene::Player

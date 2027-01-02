@@ -102,9 +102,11 @@ fn bridge_callback_does_not_allocate_after_warmup() {
     let mut slowest = Duration::ZERO;
     for turn in 0..2_000 {
         if turn % 40 == 0 {
-            // Somebody plays with the sliders.
+            // Somebody plays with the sliders and toggles Mono Audio.
             let part = (turn / 40 % 5) as f32 / 4.0;
-            mixer.lock().effect = Effect::new(0.5 + part, 0.2 + part * 0.8);
+            let mut mixer = mixer.lock();
+            mixer.effect = Effect::new(0.5 + part, 0.2 + part * 0.8);
+            mixer.tone.mono_mix = (turn / 40) % 2 == 0;
         }
         let begins = Instant::now();
         packer.fill(&mut out, frames);

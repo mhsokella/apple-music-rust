@@ -336,14 +336,34 @@ fn keyboard_shortcuts(ui: &mut Ui) {
     });
 }
 
-/// Whether the song of now arrives as it is, and if not why, from what the engine
-/// measured.
-fn verdict(path: &PathReport, transport: Transport) -> (&'static str, String) {
-    let source = path.source.filter(|_| path.caps.is_some());
+/// Whether the song of now arrives as it is, or at its own rate with Match Sample Rate,
+/// and if not why, from what the engine measured.
+fn verdict(path: &PathReport, transport: Transport, matching: bool) -> (&'static str, String) {
+    let processed = path.limitations.contains(&Limitation::Processed);
+    // Just after a switch the path is still the one of the other mode.
+    let old = if matching {
+        path.skips_effects()
+    } else {
+        processed
+    };
+    let source = path.source.filter(|_| path.caps.is_some() && !old);
     let Some(source) = source.filter(|_| transport == Transport::Playing) else {
-        let text = tr("You see here whether the song arrives intact, while it plays.");
+        let text = if matching {
+            tr("You see here whether the sample rate matches the song, while it plays.")
+        } else {
+            tr("You see here whether the song arrives intact, while it plays.")
+        };
         return (tr("Waiting for a song"), text.to_string());
     };
+    if processed && !path.limitations.contains(&Limitation::Resample) {
+        let rate = f64::from(source.sample_rate) / 1000.0;
+        let text = fill(
+            "The device runs at {0} kHz, the sample rate of the song. The equalizer and \
+             effects change the sound.",
+            &[&rate],
+        );
+        return (tr("Rate matched"), text);
+    }
     if path.is_bit_perfect() {
         let rate = f64::from(source.sample_rate) / 1000.0;
         let text = if source.is_lossless() {
@@ -385,7 +405,12 @@ fn verdict(path: &PathReport, transport: Transport) -> (&'static str, String) {
     } else {
         tr("The device can't be used alone, so the system mixes the sound.")
     };
-    (tr("Not intact"), text.to_string())
+    let title = if matching {
+        tr("Rate not matched")
+    } else {
+        tr("Not intact")
+    };
+    (title, text.to_string())
 }
 
 /// Draws `f` in a column that is never too wide.
@@ -462,7 +487,7 @@ impl GlassApp {
                 });
             }
             Page::Effects => {
-                self.sound_settings(ui, &app.config(), app.services.engine.held());
+                self.sound_settings(ui, app, &app.config(), app.services.engine.held());
                 group(ui, tr("Effects"), |ui| {
                     let start = ui.next_pos();
                     let width = (ui.available_width() - 36.0).max(1.0);
@@ -999,6 +1024,9 @@ impl GlassApp {
             let direct = config.audio.output_mode.is_exclusive();
             let text = match chosen {
                 Transition::None => tr("Songs follow one another with no transition."),
+                _ if config.audio.matches_rate() => {
+                    tr("Match Sample Rate bypasses transitions. Your choice is saved.")
+                }
                 _ if direct => {
                     tr("Bit-perfect playback bypasses transitions. Your choice is saved.")
                 }
@@ -1163,7 +1191,7 @@ impl GlassApp {
 
     fn output_settings(&mut self, ui: &mut Ui, app: &App, config: &am_config::Config) {
         self.choose_output(ui, &app.devices, &config.audio);
-        let direct = config.audio.output_mode.is_exclusive();
+        let direct = config.audio.is_bit_perfect();
         let text = tr(
             "The sound card receives the exact samples of the song, at its own rate. \
              Equalizer, effects, even volume and transitions are skipped, the volume of \
@@ -1173,7 +1201,7 @@ impl GlassApp {
             self.send(Message::ToggleBitPerfect);
         }
         if direct {
-            let (title, mut text) = verdict(app.path(), app.transport);
+            let (title, mut text) = verdict(app.path(), app.transport, false);
             let mut title = title;
             if app.path().is_bit_perfect() && !app.is_bit_perfect() {
                 title = tr("Not intact");
@@ -1183,6 +1211,19 @@ impl GlassApp {
                 )
                 .to_string();
             }
+            row(ui, title, &text, 0.0, |_, _| ());
+        }
+        let matching = config.audio.matches_rate();
+        let text = tr(
+            "The sound card runs at the sample rate of each song, with the equalizer, effects \
+             and even volume on. They change the sound, so it isn't bit-perfect. Transitions \
+             are skipped and the other apps are silent while music plays.",
+        );
+        if switch(ui, tr("Match Sample Rate"), text, matching) {
+            self.send(Message::ToggleMatchRate);
+        }
+        if matching {
+            let (title, text) = verdict(app.path(), app.transport, true);
             row(ui, title, &text, 0.0, |_, _| ());
         }
         if !cfg!(target_os = "android") {
@@ -1379,5 +1420,77 @@ pub(super) fn figures(ui: &mut Ui, values: &[(String, &str)]) {
             let at = tile.min + vec2(16.0, 52.0);
             widgets::text(ui, at, name, 13.0, Weight::Regular, soft);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use am_core::{ChannelLayout, Codec, SampleKind, SourceQuality};
+    use am_output::{OpenMode, SinkCaps};
+
+    fn path(exclusive: bool, limitations: Vec<Limitation>) -> PathReport {
+        let mut path = PathReport::empty();
+        let stereo = ChannelLayout::Stereo;
+        path.source = Some(SourceQuality::new(
+            Codec::Alac,
+            SampleKind::S24,
+            96_000,
+            stereo,
+        ));
+        path.caps = Some(SinkCaps {
+            format_matches_source: exclusive,
+            path_untouched: exclusive,
+            exclusive,
+            open_mode: if exclusive {
+                OpenMode::Exclusive
+            } else {
+                OpenMode::Shared
+            },
+        });
+        path.limitations = limitations;
+        path
+    }
+
+    #[test]
+    fn match_sample_rate_is_never_said_to_be_intact() {
+        let playing = Transport::Playing;
+        let direct = path(true, Vec::new());
+        assert_eq!(verdict(&direct, playing, false).0, "Intact");
+        // The path of Bit-perfect is still there just after the switch, and the reverse.
+        assert_eq!(verdict(&direct, playing, true).0, "Waiting for a song");
+        let processed = direct.processed();
+        assert_eq!(verdict(&processed, playing, false).0, "Waiting for a song");
+
+        // The volume doesn't matter here.
+        for volume in [None, Some(Limitation::Volume)] {
+            let mut path = processed.clone();
+            path.limitations.extend(volume);
+            let (title, text) = verdict(&path, playing, true);
+            assert_eq!(title, "Rate matched");
+            assert!(text.contains("96 kHz") && text.contains("equalizer"));
+        }
+        assert_eq!(
+            verdict(&processed, Transport::Paused, true).0,
+            "Waiting for a song"
+        );
+    }
+
+    #[test]
+    fn a_rate_the_device_refuses_is_told_in_both_modes() {
+        let refused = [Limitation::SharedMixer, Limitation::FormatUnsupported];
+        let refused = path(false, refused.to_vec());
+        let (title, text) = verdict(&refused, Transport::Playing, false);
+        assert_eq!(title, "Not intact");
+        assert!(text.starts_with("This device doesn't support the format"));
+        let matching = verdict(&refused, Transport::Playing, true);
+        assert_eq!(matching, ("Rate not matched", text));
+    }
+
+    #[test]
+    fn the_warning_of_the_engine_is_translated() {
+        crate::lang::tests::only_here("it");
+        let text = "Sample rate not matched for now: the reason is in Settings, Audio Output.";
+        assert_ne!(crate::lang::known(text.into()), text);
     }
 }

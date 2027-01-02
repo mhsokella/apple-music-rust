@@ -122,6 +122,7 @@ fn init_state() -> Result<AndroidState> {
     ));
     let (engine, events) = Engine::spawn(EngineConfig {
         mode: am_output::OpenMode::Shared,
+        exclusive_effects: false,
         device: None,
         buffer_frames: config.audio.buffer_frames,
         volume: config.audio.volume,

@@ -84,6 +84,30 @@ impl Point {
     }
 }
 
+/// One of the user's own, for the ten bands.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedBands {
+    pub name: String,
+    /// In dB, like the gains.
+    #[serde(default)]
+    pub preamp: f32,
+    pub gains: [f32; 10],
+}
+
+/// One of the user's own, for the filters.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SavedFilters {
+    pub name: String,
+    /// In dB.
+    #[serde(default)]
+    pub preamp: f32,
+    #[serde(default)]
+    pub points: Vec<Point>,
+}
+
+/// How many of each are kept.
+pub const MOST_PRESETS: usize = 50;
+
 /// What a text says.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Profile {

@@ -164,12 +164,12 @@ impl ListeningTime {
         }
     }
 
-    pub fn position(&mut self, position: u64, playing: bool, exclusive: bool) {
+    pub fn position(&mut self, position: u64, playing: bool, skips_effects: bool) {
         let Some(play) = self.current.as_mut().filter(|play| play.expected.is_none()) else {
             return;
         };
         if playing {
-            let rate = if exclusive {
+            let rate = if skips_effects {
                 1.0
             } else {
                 self.rate.get().unwrap_or(1.0)

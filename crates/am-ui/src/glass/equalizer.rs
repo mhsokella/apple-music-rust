@@ -8,6 +8,7 @@ use rust_glass::prelude::*;
 
 use super::settings::{choice, group, row, switch};
 use super::GlassApp;
+use crate::eq_presets::Kind;
 use crate::lang::{fill, tr};
 use crate::song_sound::SoundMsg;
 use crate::track_sync::EQUALIZERS;
@@ -20,6 +21,8 @@ const GRAPH: f32 = 264.0;
 const TOP: f32 = 18.0;
 /// The curve is drawn for this many samples a second.
 const RATE: u32 = 48_000;
+/// A press that moves less than this, in points of the screen, only chooses a filter.
+const SLOP: f32 = 4.0;
 
 /// "64" and "16k".
 fn hertz(frequency: f32) -> String {
@@ -41,9 +44,9 @@ fn decibels(gain: f32) -> String {
     format!("{sign}{size}")
 }
 
-/// The presets shown in Settings, inserting Late Night between Latin and Lounge
+/// The built-in presets shown in Settings, inserting Late Night between Latin and Lounge
 /// without disturbing `track_sync::EQUALIZERS` indices used by cloud `aseq` tags.
-fn presets() -> Vec<(&'static str, Gains, bool)> {
+pub(super) fn presets() -> Vec<(&'static str, Gains, bool)> {
     let mut list = Vec::with_capacity(EQUALIZERS.len());
     for (name, native) in EQUALIZERS.iter() {
         let Some(gains) = preset(native) else {
@@ -59,7 +62,13 @@ fn presets() -> Vec<(&'static str, Gains, bool)> {
 
 impl GlassApp {
     /// `held` is how much the limiter is lowering the sound, in dB.
-    pub(super) fn sound_settings(&mut self, ui: &mut Ui, config: &am_config::Config, held: f32) {
+    pub(super) fn sound_settings(
+        &mut self,
+        ui: &mut Ui,
+        app: &crate::App,
+        config: &am_config::Config,
+        held: f32,
+    ) {
         group(ui, tr("Sound|section"), |ui| {
             let text = tr(
                 "Loud songs are turned down and quiet ones up, so you can leave the \
@@ -68,6 +77,7 @@ impl GlassApp {
             if switch(ui, tr("Even volume"), text, config.audio.even_volume) {
                 self.send(Message::Sound(SoundMsg::ToggleEven));
             }
+            self.mono_audio_switch(ui, config.audio.mono_audio);
             let text = tr(
                 "Experimental. Picks a preset from the genre of each song. Songs with an \
                  equalizer of their own keep it.",
@@ -93,36 +103,28 @@ impl GlassApp {
                 self.send(Message::Sound(SoundMsg::Expert(index == 1)));
             }
             if expert {
+                self.preset_rows(ui, app, &config.audio, Kind::Filters);
                 self.filters(ui, &config.audio, held);
+                self.export_row(ui);
                 self.preamp(ui, &config.audio);
                 return;
             }
             let gains = config.audio.equalizer;
-            let late_night = config.audio.equalizer_preset == am_config::EqualizerPreset::LateNight;
-            let known = presets();
-            let mut names: Vec<&str> = known.iter().map(|entry| tr(entry.0)).collect();
-            names.push(tr("Custom"));
-            let chosen = if late_night {
-                known.iter().position(|entry| entry.2)
-            } else {
-                known.iter().position(|entry| !entry.2 && entry.1 == gains)
-            };
-            let mut selected = chosen.unwrap_or(known.len());
-            let changed = row(ui, tr("Preset"), "", 190.0, |ui, width| {
-                ComboBox::new(&mut selected, &names).width(width).show(ui)
-            });
-            if let Some((_, gains, is_late_night)) = known.get(selected).filter(|_| changed) {
-                if *is_late_night {
-                    self.send(Message::Sound(SoundMsg::LateNight));
-                } else {
-                    self.send(Message::Sound(SoundMsg::Equalizer(*gains)));
-                }
-            }
+            self.preset_rows(ui, app, &config.audio, Kind::Bands);
             if let Some(gains) = bands(ui, &gains, held) {
                 self.send(Message::Sound(SoundMsg::Equalizer(gains)));
             }
             self.preamp(ui, &config.audio);
+            self.copy_row(ui, &config.audio);
         });
+    }
+
+    fn mono_audio_switch(&mut self, ui: &mut Ui, enabled: bool) {
+        let text = tr("Combines left and right channels into the same sound. \
+             Skipped in Bit-perfect mode.");
+        if switch(ui, tr("Mono Audio"), text, enabled) {
+            self.send(Message::Sound(SoundMsg::ToggleMonoAudio));
+        }
     }
 
     fn preamp(&mut self, ui: &mut Ui, audio: &am_config::AudioConfig) {
@@ -170,32 +172,7 @@ impl GlassApp {
         let last = points.len().saturating_sub(1);
         let mut chosen = ui.ctx.get::<usize>(key).min(last);
         graph(ui, &mut points, &mut chosen, held);
-        let hint =
-            tr("Drag the points. Double-click to add one, scroll to make it wider or narrower.");
-        let title = fill("Filter {0}", &[&(chosen + 1)]);
-        let title = if points.is_empty() { "" } else { &title };
-        let full = points.len() >= MOST_POINTS;
-        let add = row(ui, title, hint, 320.0, |ui, width| {
-            let mut add = false;
-            columns(ui, width, 2, |ui, column, width| match column {
-                0 => {
-                    let Some(point) = points.get_mut(chosen) else {
-                        return;
-                    };
-                    let names = PointKind::ALL.map(kind_name);
-                    let on = PointKind::ALL.iter().position(|kind| *kind == point.kind);
-                    let mut selected = on.unwrap_or_default();
-                    if ComboBox::new(&mut selected, &names).width(width).show(ui) {
-                        point.kind = PointKind::ALL[selected];
-                    }
-                }
-                _ => {
-                    let button = Button::new(tr("Add")).width(width);
-                    add = ui.add(button).clicked() && !full;
-                }
-            });
-            add
-        });
+        let add = filter_row(ui, &mut points, &mut chosen);
         if let Some(point) = points.get_mut(chosen) {
             let text = tr("Drag the numbers to change them.");
             row(
@@ -270,6 +247,79 @@ impl GlassApp {
     }
 }
 
+/// The filter before or after `chosen` along the graph, from the last to the first again.
+fn neighbour(points: &[Point], chosen: usize, forward: bool) -> usize {
+    let mut order: Vec<usize> = (0..points.len()).collect();
+    order.sort_by(|a, b| points[*a].frequency.total_cmp(&points[*b].frequency));
+    let Some(at) = order.iter().position(|index| *index == chosen) else {
+        return chosen;
+    };
+    let step = if forward { 1 } else { order.len() - 1 };
+    order[(at + step) % order.len()]
+}
+
+/// Which filter is chosen, buttons to choose another, and its kind. Returns whether to add one.
+fn filter_row(ui: &mut Ui, points: &mut [Point], chosen: &mut usize) -> bool {
+    /// The two buttons and the space after them.
+    const STEPS: f32 = 72.0;
+    let hint = tr("Drag the points. Double-click to add one, scroll to make it wider or narrower.");
+    let title = fill("Filter {0} of {1}", &[&(*chosen + 1), &points.len()]);
+    let title = if points.is_empty() { "" } else { &title };
+    let full = points.len() >= MOST_POINTS;
+    // The row is named after its title: ids of their own keep the focus on the buttons.
+    let ids = [false, true].map(|forward| ui.make_id(("equalizer-step", forward)));
+    row(ui, title, hint, 320.0 + STEPS, |ui, width| {
+        let start = ui.next_pos();
+        if !points.is_empty() {
+            for (forward, icon, name) in [
+                (false, Icon::ChevronLeft, tr("Previous filter")),
+                (true, Icon::ChevronRight, tr("Next filter")),
+            ] {
+                let id = ids[usize::from(forward)];
+                let at = rect(start.x + 32.0 * f32::from(forward), start.y, 32.0, 32.0);
+                let response = ui.in_rect(("step", forward), at, |ui| {
+                    ui.add_enabled(points.len() > 1, |ui| {
+                        let ink = crate::song_tone::text(ui.surface.text_color());
+                        let accent = std::mem::replace(&mut ui.ctx.theme.accent, ink);
+                        let response = ui.add(Button::icon_only(icon).plain().id(id));
+                        ui.ctx.theme.accent = accent;
+                        response
+                    })
+                });
+                ui.ctx.access_label(id, name);
+                if response.hovered && !ui.ctx.input.touch {
+                    tooltip(ui.ctx, id, at, name);
+                }
+                if response.clicked() {
+                    *chosen = neighbour(points, *chosen, forward);
+                }
+            }
+        }
+        let mut add = false;
+        let rest = rect(start.x + STEPS, start.y, width - STEPS, 32.0);
+        ui.in_rect("kind", rest, |ui| {
+            columns(ui, rest.width(), 2, |ui, column, width| match column {
+                0 => {
+                    let Some(point) = points.get_mut(*chosen) else {
+                        return;
+                    };
+                    let names = PointKind::ALL.map(kind_name);
+                    let on = PointKind::ALL.iter().position(|kind| *kind == point.kind);
+                    let mut selected = on.unwrap_or_default();
+                    if ComboBox::new(&mut selected, &names).width(width).show(ui) {
+                        point.kind = PointKind::ALL[selected];
+                    }
+                }
+                _ => {
+                    let button = Button::new(tr("Add")).width(width);
+                    add = ui.add(button).clicked() && !full;
+                }
+            });
+        });
+        add
+    })
+}
+
 fn kind_name(kind: PointKind) -> &'static str {
     match kind {
         PointKind::Peak => tr("Bell"),
@@ -332,6 +382,32 @@ fn frequency_at(part: f32) -> f32 {
     least * (most / least).powf(part.clamp(0.0, 1.0))
 }
 
+/// A point as it was when it was pressed, and where.
+#[derive(Clone, Copy)]
+struct Grab {
+    pointer: Vec2,
+    point: Point,
+    moving: bool,
+}
+
+/// Where a point goes when it is dragged by `by` on a graph of `size`: its frequency and gain.
+fn dragged(from: &Point, by: Vec2, size: Vec2) -> (f32, f32) {
+    let (mut frequency, mut gain) = (from.frequency, from.gain);
+    if by.x != 0.0 {
+        frequency = frequency_at(along(frequency) + by.x / size.x).round();
+    }
+    if by.y != 0.0 {
+        // A gain from a profile can be past the top.
+        let most = TOP.max(gain.abs());
+        gain = (gain - by.y / (size.y * 0.5) * TOP).clamp(-most, most);
+        gain = (gain * 10.0).round() / 10.0;
+        if gain.abs() < 0.4 {
+            gain = 0.0;
+        }
+    }
+    (frequency, gain)
+}
+
 /// The curve of the filters, with a point for each to drag.
 fn graph(ui: &mut Ui, points: &mut Vec<Point>, chosen: &mut usize, held: f32) {
     const STEPS: usize = 144;
@@ -381,6 +457,8 @@ fn graph(ui: &mut Ui, points: &mut Vec<Point>, chosen: &mut usize, held: f32) {
         new = response.pointer.map(place);
     }
     let layer = ui.layer;
+    let (grabbed, focus) = (ui.make_id("equalizer-grab"), ui.make_id("equalizer-focus"));
+    let focused_before = ui.ctx.get::<Option<Id>>(focus);
     for (index, point) in points.iter_mut().enumerate() {
         let shown = if point.kind.has_gain() {
             point.gain
@@ -400,16 +478,26 @@ fn graph(ui: &mut Ui, points: &mut Vec<Point>, chosen: &mut usize, held: f32) {
         if response.hovered || response.held {
             ui.ctx.cursor = rust_glass::context::Cursor::Pointer;
         }
-        if response.pressed || response.focused {
+        // Only when the focus arrives: it can stay here while another filter is chosen.
+        if response.pressed || (response.focused && focused_before != Some(id)) {
             *chosen = index;
         }
-        // A press alone does not move it.
-        if response.held && response.delta != Vec2::ZERO {
-            if let Some(pointer) = response.pointer {
-                let (frequency, gain) = place(pointer);
+        if let Some(pointer) = response.pointer.filter(|_| response.held) {
+            let fresh = Grab {
+                pointer,
+                point: *point,
+                moving: false,
+            };
+            let known = ui.ctx.try_get::<Grab>(grabbed);
+            let mut grab = known.filter(|_| !response.pressed).unwrap_or(fresh);
+            let by = pointer - grab.pointer;
+            grab.moving |= by.length() >= SLOP;
+            ui.ctx.set(grabbed, grab);
+            if grab.moving {
+                let (frequency, gain) = dragged(&grab.point, by, inside.size());
                 point.frequency = frequency;
                 if point.kind.has_gain() {
-                    point.gain = if gain.abs() < 0.4 { 0.0 } else { gain };
+                    point.gain = gain;
                 }
             }
         }
@@ -424,16 +512,21 @@ fn graph(ui: &mut Ui, points: &mut Vec<Point>, chosen: &mut usize, held: f32) {
                 if input.take_key(key) {
                     point.gain += gain;
                     point.frequency *= turn;
+                    *chosen = index;
                 }
             }
         }
-        let wheel = ui.ctx.scroll_area_axes(id, spot, layer, false, true).y;
-        if wheel != 0.0 {
-            point.q *= (wheel * 0.004).exp();
-            *chosen = index;
+        // Over the others the wheel scrolls the page.
+        if index == *chosen {
+            let wheel = ui.ctx.scroll_area_axes(id, spot, layer, false, true).y;
+            if wheel != 0.0 {
+                point.q *= (wheel * 0.004).exp();
+            }
         }
         *point = point.sane();
     }
+    let focused = ui.ctx.focused();
+    ui.ctx.set(focus, focused);
     if let Some((frequency, gain)) = new {
         points.push(Point {
             frequency,
@@ -591,6 +684,8 @@ fn bands(ui: &mut Ui, gains: &Gains, held: f32) -> Option<Gains> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use rust_glass::accessibility::Action;
+    use rust_glass::input::Event;
 
     #[test]
     fn every_preset_of_a_song_has_a_sound() {
@@ -630,5 +725,203 @@ mod tests {
             assert!((back / frequency - 1.0).abs() < 1e-4, "{back}");
         }
         assert_eq!((along(20.0), frequency_at(2.0)), (0.0, 20_000.0));
+    }
+
+    /// The graph and the row under it, without a graphics device.
+    struct Page {
+        ctx: Context,
+        points: Vec<Point>,
+        chosen: usize,
+    }
+
+    impl Page {
+        fn new(frequencies: &[f32]) -> Self {
+            crate::lang::tests::only_here("en-GB");
+            let mut ctx = Context::new();
+            ctx.set_accessibility(true);
+            let point = |frequency: &f32| Point {
+                frequency: *frequency,
+                gain: 3.3,
+                ..Point::default()
+            };
+            let mut page = Self {
+                ctx,
+                points: frequencies.iter().map(point).collect(),
+                chosen: 0,
+            };
+            page.frame(&[]);
+            page
+        }
+
+        fn frame(&mut self, events: &[Event]) {
+            let (time, points, chosen) = (
+                self.ctx.time + 1.0 / 60.0,
+                &mut self.points,
+                &mut self.chosen,
+            );
+            self.ctx.begin_frame(vec2(900.0, 500.0), 1.0, time, events);
+            let area = rect(20.0, 20.0, 860.0, 460.0);
+            region(&mut self.ctx, "equalizer", area, |ui| {
+                graph(ui, points, chosen, 0.0);
+                filter_row(ui, points, chosen);
+            });
+            self.ctx.end_frame();
+        }
+
+        fn button(&self, label: &str) -> Option<(Id, Vec2)> {
+            let mut nodes = self.ctx.access_nodes().iter();
+            let node = nodes.find(|node| node.label == label && !node.disabled)?;
+            Some((node.id, node.rect.center()))
+        }
+
+        fn click(&mut self, label: &str) {
+            let (_, at) = self.button(label).expect(label);
+            self.frame(&[Event::PointerMoved(at)]);
+            self.frame(&[Event::PointerDown]);
+            self.frame(&[Event::PointerUp]);
+        }
+
+        /// The middle of a point, as `graph` places it.
+        fn at(&self, index: usize) -> Vec2 {
+            let point = &self.points[index];
+            let inside = rect(60.0, 40.0, 800.0, GRAPH - 46.0);
+            vec2(
+                inside.min.x + along(point.frequency) * inside.width(),
+                inside.center().y - point.gain / TOP * inside.height() * 0.5,
+            )
+        }
+
+        /// Gives the keyboard to a point, as Tab does.
+        fn focus(&mut self, index: usize) {
+            for _ in 0..20 {
+                self.frame(&[Event::Key(Key::Tab)]);
+                if self.ctx.anything_focused() && self.chosen == index {
+                    return;
+                }
+            }
+            panic!("no focus on {index}");
+        }
+    }
+
+    #[test]
+    fn the_buttons_go_along_the_graph_and_change_only_the_selection() {
+        let mut page = Page::new(&[5_000.0, 50.0, 800.0]);
+        let before = page.points.clone();
+        for (name, wanted) in [("Next filter", [1, 2, 0]), ("Previous filter", [2, 1, 0])] {
+            for index in wanted {
+                page.click(name);
+                assert_eq!(page.chosen, index, "{name}");
+                assert_eq!(page.points, before);
+            }
+        }
+        // The focus stays on the button while the title of the row changes.
+        let (next, _) = page.button("Next filter").unwrap();
+        page.ctx.move_focus_to(next);
+        for index in [1, 2, 0] {
+            page.frame(&[Event::Key(Key::Enter)]);
+            page.frame(&[]);
+            assert_eq!((page.chosen, page.ctx.focused()), (index, Some(next)));
+        }
+        assert_eq!(page.points, before);
+    }
+
+    #[test]
+    fn filters_at_the_same_frequency_are_all_reached() {
+        let mut page = Page::new(&[100.0, 100.0, 100.0]);
+        for index in [1, 2, 0] {
+            page.click("Next filter");
+            assert_eq!(page.chosen, index);
+        }
+    }
+
+    #[test]
+    fn a_focused_point_does_not_take_the_selection_back() {
+        let mut page = Page::new(&[100.0, 1_000.0]);
+        page.focus(1);
+        let before = page.points.clone();
+        // A screen reader clicks without moving the focus.
+        let (next, _) = page.button("Next filter").unwrap();
+        page.frame(&[Event::Access(next, Action::Click)]);
+        for _ in 0..3 {
+            page.frame(&[]);
+        }
+        assert_eq!((page.chosen, &page.points), (0, &before));
+        // The keys still move the point that has the focus, and choose it again.
+        page.frame(&[Event::Key(Key::Up)]);
+        assert_eq!((page.chosen, page.points[1].gain), (1, 3.8));
+        assert_eq!(page.points[0], before[0]);
+    }
+
+    #[test]
+    fn a_tiny_drag_only_chooses_and_a_real_one_does_not_jump() {
+        let mut page = Page::new(&[100.0, 1_003.0]);
+        let before = page.points.clone();
+        // Not in the middle of the point.
+        let start = page.at(1) + vec2(8.0, -7.0);
+        page.frame(&[Event::PointerMoved(start)]);
+        page.frame(&[Event::PointerDown]);
+        page.frame(&[Event::PointerMoved(start + vec2(2.0, 3.0))]);
+        assert_eq!((page.chosen, &page.points), (1, &before));
+
+        let (from, by) = (page.at(1), vec2(30.0, 20.0));
+        page.frame(&[Event::PointerMoved(start + by)]);
+        let off = page.at(1) - (from + by);
+        assert!(off.length() < 1.0, "{off:?}");
+        // Back where it was grabbed, it is where it started.
+        page.frame(&[Event::PointerMoved(start)]);
+        assert_eq!(page.points, before);
+        page.frame(&[Event::PointerUp]);
+        page.frame(&[Event::PointerMoved(start + by)]);
+        assert_eq!(page.points, before);
+    }
+
+    #[test]
+    fn a_gain_past_the_top_stays_when_dragged_sideways() {
+        let point = Point {
+            gain: 22.0,
+            ..Point::default()
+        };
+        let size = vec2(800.0, 218.0);
+        assert_eq!(dragged(&point, vec2(40.0, 0.0), size).1, 22.0);
+        assert_eq!(dragged(&point, vec2(40.0, -9.0), size).1, 22.0);
+        assert!(dragged(&point, vec2(0.0, 9.0), size).1 < 22.0);
+    }
+
+    #[test]
+    fn the_wheel_changes_only_the_chosen_filter() {
+        let mut page = Page::new(&[100.0, 1_000.0]);
+        let before = page.points.clone();
+        for index in [1, 0] {
+            page.frame(&[Event::PointerMoved(page.at(index))]);
+            page.frame(&[Event::Scroll(vec2(0.0, 40.0))]);
+            assert_eq!(page.chosen, 0);
+            assert_eq!(page.points[1], before[1]);
+            assert_eq!(page.points[0].q > before[0].q, index == 0);
+        }
+    }
+
+    #[test]
+    fn no_filter_or_one_leaves_nowhere_to_go() {
+        let page = Page::new(&[]);
+        assert!(page.button("Next filter").is_none());
+        assert!(page.button("Add").is_some());
+
+        let mut page = Page::new(&[100.0]);
+        let before = page.points.clone();
+        assert!(page.button("Next filter").is_none(), "it is disabled");
+        let nodes = page.ctx.access_nodes().iter();
+        let at = nodes
+            .filter(|node| node.label == "Next filter")
+            .map(|node| node.rect.center())
+            .next()
+            .expect("the button");
+        page.frame(&[Event::PointerMoved(at)]);
+        page.frame(&[Event::PointerDown]);
+        page.frame(&[Event::PointerUp]);
+        assert_eq!((page.chosen, &page.points), (0, &before));
+        for forward in [false, true] {
+            assert_eq!(neighbour(&[], 0, forward), 0);
+            assert_eq!(neighbour(&before, 0, forward), 0);
+        }
     }
 }

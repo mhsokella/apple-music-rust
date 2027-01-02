@@ -241,6 +241,8 @@ pub struct Tone {
     pub level: bool,
     /// Engage the Late Night soft-knee dynamic range compressor.
     pub late_night: bool,
+    /// Sum stereo left and right channels to mono after reverb and before Late Night.
+    pub mono_mix: bool,
 }
 
 /// What one song asks for itself.

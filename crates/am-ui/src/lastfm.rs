@@ -891,9 +891,9 @@ impl App {
             self.lastfm.interrupt();
             return;
         }
-        // Exclusive output bypasses the effects mixer. Use what the sink
+        // Bit-perfect output bypasses the effects mixer. Use what the sink
         // actually opened, including shared fallback after a refusal.
-        self.lastfm.play.speed = if self.path.caps.is_some_and(|caps| caps.exclusive) {
+        self.lastfm.play.speed = if self.path.skips_effects() {
             None
         } else {
             Some(self.effect().speed)

@@ -57,6 +57,7 @@ fn main() -> anyhow::Result<()> {
         } else {
             OpenMode::Shared
         },
+        exclusive_effects: false,
         device,
         buffer_frames: 2048,
         volume: 1.0,

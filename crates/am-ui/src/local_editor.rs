@@ -367,6 +367,24 @@ pub(crate) async fn open(
     Some(dialog.pick_file().await?.path().to_path_buf())
 }
 
+/// Whether the system can ask where to write a file.
+pub(crate) const SAVES: bool = cfg!(any(windows, target_os = "linux"));
+
+/// Asks the desktop where to write a file, suggesting a `name` that ends in
+/// `extension`. It asks by itself before writing over another.
+#[cfg(target_os = "linux")]
+pub(crate) async fn save(
+    title: &'static str,
+    name: String,
+    extension: &'static str,
+) -> Option<PathBuf> {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title(title)
+        .set_file_name(name)
+        .add_filter(tr("Supported files"), &[extension]);
+    Some(dialog.save_file().await?.path().to_path_buf())
+}
+
 /// Asks the desktop for a folder.
 #[cfg(target_os = "linux")]
 pub(crate) async fn pick_folder(title: &'static str) -> Option<PathBuf> {
@@ -383,6 +401,20 @@ pub(crate) async fn open(
     let (sender, receiver) = tokio::sync::oneshot::channel();
     std::thread::spawn(move || {
         let _ = sender.send(open_dialog(title, extensions));
+    });
+    receiver.await.ok().flatten()
+}
+
+/// Asks the system where to write a file, away from the interface thread.
+#[cfg(not(target_os = "linux"))]
+pub(crate) async fn save(
+    title: &'static str,
+    name: String,
+    extension: &'static str,
+) -> Option<PathBuf> {
+    let (sender, receiver) = tokio::sync::oneshot::channel();
+    std::thread::spawn(move || {
+        let _ = sender.send(save_dialog(title, &name, extension));
     });
     receiver.await.ok().flatten()
 }
@@ -482,6 +514,58 @@ fn open_dialog(title: &str, extensions: &[&str]) -> Option<PathBuf> {
     }
     let length = file.iter().position(|&c| c == 0)?;
     Some(std::ffi::OsString::from_wide(&file[..length]).into())
+}
+
+#[cfg(windows)]
+fn save_dialog(title: &str, name: &str, extension: &str) -> Option<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::System::Com::{
+        CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED,
+    };
+    use windows_sys::Win32::UI::Controls::Dialogs::{
+        GetSaveFileNameW, OFN_EXPLORER, OFN_HIDEREADONLY, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT,
+        OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+
+    let wide = |text: &str| text.encode_utf16().chain([0]).collect::<Vec<u16>>();
+    // Pairs of name and pattern, closed by an empty string.
+    let filter = wide(&format!("{}\0*.{extension}\0", tr("Supported files")));
+    let (title, extension) = (wide(title), wide(extension));
+    // The suggested name goes in, the chosen path comes out.
+    let mut file = wide(name);
+    file.resize(32_768, 0);
+
+    // SAFETY: every pointer in the structure refers to a buffer that outlives
+    // the call, and the file buffer's length is the one declared.
+    let chosen = unsafe {
+        // The shell's extensions expect a single-threaded apartment.
+        let com = CoInitializeEx(std::ptr::null(), COINIT_APARTMENTTHREADED as u32);
+        let mut dialog: OPENFILENAMEW = std::mem::zeroed();
+        dialog.lStructSize = std::mem::size_of::<OPENFILENAMEW>() as u32;
+        dialog.lpstrFilter = filter.as_ptr();
+        dialog.lpstrTitle = title.as_ptr();
+        dialog.lpstrDefExt = extension.as_ptr();
+        dialog.lpstrFile = file.as_mut_ptr();
+        dialog.nMaxFile = file.len() as u32;
+        dialog.Flags = OFN_EXPLORER
+            | OFN_HIDEREADONLY
+            | OFN_NOCHANGEDIR
+            | OFN_OVERWRITEPROMPT
+            | OFN_PATHMUSTEXIST;
+        let chosen = GetSaveFileNameW(&mut dialog) != 0;
+        if com >= 0 {
+            CoUninitialize();
+        }
+        chosen
+    };
+    let length = file.iter().position(|&c| c == 0)?;
+    chosen.then(|| std::ffi::OsString::from_wide(&file[..length]).into())
+}
+
+/// Elsewhere the text is copied instead.
+#[cfg(not(any(windows, target_os = "linux")))]
+fn save_dialog(_title: &str, _name: &str, _extension: &str) -> Option<PathBuf> {
+    None
 }
 
 /// Android Storage Access Framework document picker via `MainActivity`.

@@ -24,6 +24,8 @@ pub enum Limitation {
     Volume,
     /// Crossfade / automix processing is active.
     Automix,
+    /// The equalizer and the effects are on the way to a device that is ours alone.
+    Processed,
     /// The output backend cannot open the device exclusively on this system.
     NoExclusiveBackend,
     /// The device does not declare this format.
@@ -46,6 +48,7 @@ impl Limitation {
             Limitation::BitDepth => "the bit depth is converted",
             Limitation::Volume => "the digital volume is applied to the samples",
             Limitation::Automix => "AutoMix processes the samples",
+            Limitation::Processed => "the equalizer and the effects process the samples",
             Limitation::NoExclusiveBackend => "no exclusive backend for this platform",
             Limitation::FormatUnsupported => "the device does not accept the source format",
             Limitation::DeviceBusy => "another program is using the device",
@@ -79,6 +82,25 @@ impl PathReport {
     /// True only when every stage passes samples through untouched.
     pub fn is_bit_perfect(&self) -> bool {
         self.limitations.is_empty() && self.caps.is_some_and(|c| c.bit_perfect())
+    }
+
+    /// The same path when the song passes from the equalizer and the effects. It is
+    /// never exact, not even with all of them off.
+    pub fn processed(mut self) -> Self {
+        if let Some(caps) = self.caps.as_mut() {
+            caps.path_untouched = false;
+        }
+        // The device was asked for the floats of the mixer, which a layout of whole
+        // numbers never holds: that says nothing about the bits of the song.
+        self.limitations.retain(|l| *l != Limitation::BitDepth);
+        self.limitations.push(Limitation::Processed);
+        self
+    }
+
+    /// Whether the effects, and so the speed, are not heard on this path.
+    pub fn skips_effects(&self) -> bool {
+        self.caps.is_some_and(|caps| caps.exclusive)
+            && !self.limitations.contains(&Limitation::Processed)
     }
 
     /// One-line summary for the status bar.
@@ -218,6 +240,23 @@ mod tests {
             96_000,
             ChannelLayout::Stereo,
         )
+    }
+
+    #[test]
+    fn a_processed_path_is_never_bit_perfect() {
+        let mut dev = device(vec![DeviceFormat::new(SampleKind::S24, 96_000, 2)]);
+        dev.exclusive_capable = true;
+        let direct = plan(&source(), &dev, OpenMode::Exclusive, 1.0, false);
+        assert!(direct.is_bit_perfect() && direct.skips_effects());
+
+        let processed = direct.processed();
+        assert!(!processed.is_bit_perfect() && !processed.skips_effects());
+        assert_eq!(processed.limitations, [Limitation::Processed]);
+
+        // The system mixer, chosen or fallen back to, has the effects too.
+        let shared = plan(&source(), &dev, OpenMode::Shared, 1.0, false);
+        assert!(!shared.skips_effects());
+        assert!(!PathReport::empty().skips_effects());
     }
 
     #[test]
