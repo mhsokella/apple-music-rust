@@ -597,7 +597,7 @@ impl Catalog {
                 continue;
             }
             out.push(Album {
-                id: Id::new(format!("local:{}", row.album)),
+                id: Id::new(local_album_id(&row.artist, &row.album)),
                 title: row.album.clone(),
                 artist: row.artist.clone(),
                 artwork: Some(local_artwork(&row, covers.get(&row.path))),
@@ -610,13 +610,17 @@ impl Catalog {
         Ok(out)
     }
 
-    /// Tracks of a local album.
-    pub async fn local_album_tracks(&self, album: &str) -> Result<Vec<Track>, CatalogError> {
-        let rows = self.db.list_local_tracks().await?;
+    /// Tracks of a local album, by the id [`local_album_id`] makes.
+    pub async fn local_album_tracks(&self, id: &str) -> Result<Vec<Track>, CatalogError> {
+        let (artist, album) = local_album_name(id);
+        let mut rows = self.db.list_local_tracks().await?;
+        rows.retain(|row| row.album == album);
+        if let Some(artist) = artist {
+            keep_album_of(&mut rows, artist);
+        }
         let covers = self.db.custom_covers().await?;
         Ok(rows
             .iter()
-            .filter(|r| r.album == album)
             .map(|row| local_to_track(row, covers.get(&row.path), None))
             .collect())
     }
@@ -2258,6 +2262,57 @@ pub fn is_local(id: &str) -> bool {
     id.starts_with("local:")
 }
 
+/// Stands between the artist and the title in the id of a local album.
+const ALBUM_TITLE: char = '\u{1f}';
+
+/// The id of a local album. The title alone isn't enough: many artists have a
+/// "Greatest Hits". `artist` can be that of any of its songs.
+pub fn local_album_id(artist: &str, title: &str) -> String {
+    format!("local:{artist}{ALBUM_TITLE}{title}")
+}
+
+/// The artist, when the id has one, and the title in the id of a local album.
+pub fn local_album_name(id: &str) -> (Option<&str>, &str) {
+    let name = id.strip_prefix("local:").unwrap_or(id);
+    match name.split_once(ALBUM_TITLE) {
+        Some((artist, title)) => (Some(artist), title),
+        None => (None, name),
+    }
+}
+
+/// Whether two songs, of albums with the same title, are of the same album. The
+/// artist of the album tells when both have one. If not, songs with guests have
+/// another artist but are in the same folder, and a second disc can be in
+/// another folder but has the same artist.
+fn same_album(a: &LocalTrack, b: &LocalTrack) -> bool {
+    if let (Some(a), Some(b)) = (&a.album_artist, &b.album_artist) {
+        return a == b;
+    }
+    let folder = |path| std::path::Path::new(path).parent();
+    a.artist == b.artist || folder(&a.path) == folder(&b.path)
+}
+
+/// Leaves in `rows`, songs of albums with the same title, those of the album
+/// that has a song by `artist`, in the same order. All of them when none has,
+/// as after the artist was edited.
+fn keep_album_of(rows: &mut Vec<LocalTrack>, artist: &str) {
+    let mut kept: Vec<bool> = rows.iter().map(|row| row.artist == artist).collect();
+    let mut next: Vec<usize> = (0..rows.len()).filter(|&i| kept[i]).collect();
+    if next.is_empty() {
+        return;
+    }
+    while let Some(found) = next.pop() {
+        for i in 0..rows.len() {
+            if !kept[i] && same_album(&rows[found], &rows[i]) {
+                kept[i] = true;
+                next.push(i);
+            }
+        }
+    }
+    let mut kept = kept.into_iter();
+    rows.retain(|_| kept.next().unwrap_or_default());
+}
+
 /// Among `found`, the video of `track`: the real one before those that only
 /// show its words or a concert.
 fn video_of(
@@ -2562,6 +2617,68 @@ mod tests {
         let catalog = seeded().await;
         let tracks = catalog.local_album_tracks("First").await.expect("tracks");
         assert_eq!(tracks.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn albums_with_the_same_name_keep_their_own_songs() {
+        let catalog = seeded().await;
+        let template = catalog.db().list_local_tracks().await.unwrap().remove(0);
+        for (artist, title) in [("ABBA", "Waterloo"), ("Queen", "Bohemian Rhapsody")] {
+            let song = LocalTrack {
+                path: format!("/m/{artist}/Greatest Hits/{title}.flac"),
+                title: title.into(),
+                artist: artist.into(),
+                album: "Greatest Hits".into(),
+                album_artist: None,
+                ..template.clone()
+            };
+            catalog.db().upsert_local_track(&song).await.unwrap();
+        }
+        let mut albums = catalog.local_albums().await.unwrap();
+        albums.retain(|album| album.title == "Greatest Hits");
+        assert_eq!(albums.len(), 2);
+        for album in albums {
+            let songs = catalog.local_album_tracks(&album.id.0).await.unwrap();
+            let artists: Vec<_> = songs.iter().map(|song| song.artist.as_str()).collect();
+            assert_eq!(artists, [album.artist.as_str()]);
+        }
+    }
+
+    #[tokio::test]
+    async fn an_album_with_guests_opens_whole_from_any_of_its_songs() {
+        let catalog = seeded().await;
+        let template = catalog.db().list_local_tracks().await.unwrap().remove(0);
+        for (path, artist, album_artist) in [
+            // Without an album artist: a guest, and a second disc.
+            ("/m/abba/cd1/1.flac", "ABBA", None),
+            ("/m/abba/cd1/2.flac", "ABBA & Guest", None),
+            ("/m/abba/cd2/1.flac", "ABBA", None),
+            // All in one folder, where only the album artist tells them apart.
+            ("/m/all/1.flac", "Queen", Some("Queen")),
+            ("/m/all/2.flac", "Queen & Guest", Some("Queen")),
+            ("/m/all/3.flac", "Cher", Some("Cher")),
+        ] {
+            let song = LocalTrack {
+                path: path.into(),
+                artist: artist.into(),
+                album: "Greatest Hits".into(),
+                album_artist: album_artist.map(Into::into),
+                ..template.clone()
+            };
+            catalog.db().upsert_local_track(&song).await.unwrap();
+        }
+        for (artist, count) in [
+            ("ABBA", 3),
+            ("ABBA & Guest", 3),
+            ("Queen", 2),
+            ("Queen & Guest", 2),
+            ("Cher", 1),
+            ("Renamed", 6),
+        ] {
+            let id = local_album_id(artist, "Greatest Hits");
+            let songs = catalog.local_album_tracks(&id).await.unwrap();
+            assert_eq!(songs.len(), count, "{artist}");
+        }
     }
 
     #[tokio::test]

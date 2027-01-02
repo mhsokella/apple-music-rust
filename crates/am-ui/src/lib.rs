@@ -3527,8 +3527,8 @@ impl App {
                     Task::perform(
                         async move {
                             if am_catalog::is_local(&id) {
-                                let title = id.strip_prefix("local:").unwrap_or(&id).to_string();
-                                let tracks = catalog.local_album_tracks(&title).await?;
+                                let title = am_catalog::local_album_name(&id).1.to_string();
+                                let tracks = catalog.local_album_tracks(&id).await?;
                                 let album = Album {
                                     id: Id::new(id.clone()),
                                     title: title.clone(),
@@ -6867,6 +6867,46 @@ mod account_sync_tests {
             }));
             assert!(app.detail_tracks.is_empty());
             assert_eq!(app.error.is_some(), failed);
+        }
+        services.engine.shutdown();
+    }
+
+    #[tokio::test]
+    async fn a_local_album_opens_without_the_songs_of_another_with_its_name() {
+        let services = crate::glass::preview_tests::services().await;
+        for artist in ["ABBA", "Queen"] {
+            let song = am_db::LocalTrack {
+                id: 0,
+                path: format!("/music/{artist}/1.flac"),
+                title: format!("Song by {artist}"),
+                artist: artist.into(),
+                album: "Greatest Hits".into(),
+                album_artist: None,
+                track_number: None,
+                disc_number: None,
+                year: None,
+                genre: None,
+                duration_ms: None,
+                codec: am_core::Codec::Flac,
+                sample_kind: am_core::SampleKind::S16,
+                sample_rate: 44_100,
+                channels: 2,
+                bitrate: None,
+                size_bytes: 1,
+            };
+            let db = services.catalog.db();
+            db.upsert_local_track(&song).await.unwrap();
+        }
+        let (mut app, _) = App::new(services.clone());
+        for album in services.catalog.local_albums().await.unwrap() {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            app.dispatch(Message::OpenAlbum(album.id.0)).spawn(tx);
+            while let Some(result) = rx.recv().await {
+                drop(app.dispatch(result));
+            }
+            assert_eq!(app.detail_title, "Greatest Hits");
+            let artists: Vec<_> = app.detail_tracks.iter().map(|t| &t.artist).collect();
+            assert_eq!(artists, [&album.artist]);
         }
         services.engine.shutdown();
     }

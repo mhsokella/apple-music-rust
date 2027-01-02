@@ -966,7 +966,7 @@ fn open_album(
 ) -> Option<Message> {
     if am_catalog::is_local(&track.id.0) {
         return (!track.album.is_empty())
-            .then(|| Message::OpenAlbum(format!("local:{}", track.album)));
+            .then(|| Message::OpenAlbum(am_catalog::local_album_id(&track.artist, &track.album)));
     }
     let known = track.album_id.as_ref().map(|id| id.0.clone());
     Some(

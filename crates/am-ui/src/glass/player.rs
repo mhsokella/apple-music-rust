@@ -474,7 +474,8 @@ impl GlassApp {
             segments.push(marquee::Segment::plain(" \u{2014} "));
             targets.push(None);
             let album = links.and_then(|links| links.album.clone()).or_else(|| {
-                am_catalog::is_local(&track.id.0).then(|| format!("local:{}", track.album))
+                am_catalog::is_local(&track.id.0)
+                    .then(|| am_catalog::local_album_id(&track.artist, &track.album))
             });
             segments.push(match album {
                 Some(_) => marquee::Segment::link(track.album.clone()),
