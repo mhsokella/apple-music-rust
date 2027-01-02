@@ -110,19 +110,24 @@ pub fn embedded_cover(audio: &Path) -> Option<Vec<u8>> {
 }
 
 /// The picture to show for an audio file: the one inside it, or else the cover
-/// kept next to it.
+/// kept next to it, also when the one inside can't be shown.
 pub fn cover(audio: &Path) -> Option<Vec<u8>> {
-    embedded_cover(audio).or_else(|| std::fs::read(folder_cover(audio.parent()?)?).ok())
+    embedded_cover(audio)
+        .filter(|picture| image::load_from_memory(picture).is_ok())
+        .or_else(|| std::fs::read(folder_cover(audio.parent()?)?).ok())
 }
 
 fn folder_cover(folder: &Path) -> Option<PathBuf> {
-    const NAMES: [&str; 6] = [
+    const NAMES: [&str; 9] = [
         "cover.jpg",
         "cover.jpeg",
         "cover.png",
         "folder.jpg",
         "folder.jpeg",
         "folder.png",
+        "front.jpg",
+        "front.jpeg",
+        "front.png",
     ];
     // Listed rather than guessed: some systems tell `Folder.jpg` from `folder.jpg`.
     let files = std::fs::read_dir(folder).ok()?.flatten();
@@ -261,18 +266,38 @@ mod tests {
         std::fs::write(path, bytes).expect("flac");
     }
 
+    /// A small picture of one shade.
+    fn png(shade: u8) -> Vec<u8> {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::from_pixel(2, 2, image::Rgba([shade, 0, 0, 255]))
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .expect("png");
+        bytes.into_inner()
+    }
+
+    #[test]
+    fn a_picture_that_cannot_be_shown_gives_way_to_the_one_of_the_folder() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let song = dir.path().join("a.flac");
+        flac(&song, b"broken");
+        assert_eq!(cover(&song), None);
+        std::fs::write(dir.path().join("Front.png"), png(1)).expect("picture");
+        assert_eq!(cover(&song), Some(png(1)));
+    }
+
     #[test]
     fn a_song_shows_its_own_picture_before_the_one_of_its_folder() {
         let dir = tempfile::tempdir().expect("tempdir");
         let (with, without) = (dir.path().join("a.flac"), dir.path().join("b.wav"));
-        flac(&with, b"inside");
+        let inside = png(9);
+        flac(&with, &inside);
         wav(&without);
-        assert_eq!(cover(&with).as_deref(), Some(&b"inside"[..]));
+        assert_eq!(cover(&with).as_ref(), Some(&inside));
         assert_eq!(cover(&without), None);
 
         std::fs::write(dir.path().join("folder.png"), b"second").expect("picture");
         std::fs::write(dir.path().join("Cover.JPG"), b"first").expect("picture");
-        assert_eq!(cover(&with).as_deref(), Some(&b"inside"[..]));
+        assert_eq!(cover(&with).as_ref(), Some(&inside));
         assert_eq!(cover(&without).as_deref(), Some(&b"first"[..]));
     }
 
