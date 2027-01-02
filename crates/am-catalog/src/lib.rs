@@ -585,9 +585,13 @@ impl Catalog {
                 .find(|a| a.title == row.album && a.artist == row.artist)
             {
                 let chosen = |art: &am_core::Artwork| !art.url_template.starts_with(AUDIO_ART);
-                if !album.artwork.as_ref().is_some_and(chosen) {
+                if let Some(art) = album.artwork.as_mut().filter(|art| !chosen(art)) {
                     if let Some(cover) = covers.get(&row.path) {
-                        album.artwork = Some(file_artwork(cover));
+                        *art = file_artwork(cover);
+                    } else if art.url_template.matches(NEXT_SONG).count() + 1 < ALBUM_SONGS {
+                        // Looked into when the ones before it have no picture.
+                        art.url_template.push(NEXT_SONG);
+                        art.url_template.push_str(&row.path);
                     }
                 }
                 continue;
@@ -2189,6 +2193,13 @@ fn tier_of(row: &LocalTrack) -> QualityTier {
 /// Starts the address of a cover that is still inside an audio file, or next to
 /// it. Whether there is one is only known once it is read.
 pub const AUDIO_ART: &str = "audio:";
+
+/// Stands between the files of an address that names more than one: the picture
+/// is that of the first which has one.
+pub const NEXT_SONG: char = '\u{1f}';
+
+/// How many songs of an album are looked into for its cover.
+const ALBUM_SONGS: usize = 16;
 
 /// The cover chosen by hand, or else the one that came with the file.
 fn local_artwork(row: &LocalTrack, chosen: Option<&String>) -> am_core::Artwork {

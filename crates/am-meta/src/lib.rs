@@ -141,7 +141,9 @@ pub fn read_tags(path: &Path) -> Result<Tags, MetaError> {
 
 /// Reads the first embedded picture as `(bytes, mime)`.
 pub fn read_artwork(path: &Path) -> Option<(Vec<u8>, String)> {
-    let tagged = Probe::open(path).ok()?.read().ok()?;
+    // Only the picture is wanted: working out the length and bit rate is slow.
+    let options = ParseOptions::new().read_properties(false);
+    let tagged = Probe::open(path).ok()?.options(options).read().ok()?;
     let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
     let picture = tag.pictures().first()?;
     let mime = picture

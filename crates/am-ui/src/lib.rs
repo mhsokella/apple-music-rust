@@ -5561,8 +5561,8 @@ async fn download_artwork(
         return (cache_key, bytes);
     }
     if let Some(audio) = url.strip_prefix(am_catalog::AUDIO_ART) {
-        let audio = PathBuf::from(audio);
-        let cover = tokio::task::spawn_blocking(move || am_local::cover(&audio)).await;
+        let songs = audio.to_owned();
+        let cover = tokio::task::spawn_blocking(move || audio_cover(&songs)).await;
         return (cache_key, cover.ok().flatten().unwrap_or_default());
     }
     if let Some(bytes) = artwork_disk::read(&dir, &cache_key).await {
@@ -6988,5 +6988,31 @@ mod artwork_cache_tests {
         let key = artwork_cache_key(url);
         assert!(key.contains("version=2"), "{key}");
         assert!(!key.contains("X-Amz"), "{key}");
+    }
+}
+
+/// The picture of the first of the songs of an audio address that has one.
+pub(crate) fn audio_cover(songs: &str) -> Option<Vec<u8>> {
+    songs
+        .split(am_catalog::NEXT_SONG)
+        .find_map(|song| am_local::cover(song.as_ref()))
+}
+
+#[cfg(test)]
+mod audio_cover_tests {
+    #[test]
+    fn the_next_song_is_looked_into_when_one_has_no_picture() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let (bare, other) = (dir.path().join("a"), dir.path().join("b"));
+        std::fs::create_dir_all(&bare).expect("folder");
+        std::fs::create_dir_all(&other).expect("folder");
+        std::fs::write(other.join("cover.png"), b"picture").expect("write");
+        let songs = format!(
+            "{}{}{}",
+            bare.join("1.flac").display(),
+            am_catalog::NEXT_SONG,
+            other.join("2.flac").display()
+        );
+        assert_eq!(crate::audio_cover(&songs).as_deref(), Some(&b"picture"[..]));
     }
 }

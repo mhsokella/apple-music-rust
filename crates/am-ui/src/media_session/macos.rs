@@ -338,7 +338,7 @@ fn load_cover_bytes(address: &str) -> Option<Vec<u8>> {
         return std::fs::read(clean).ok();
     }
     if let Some(audio) = address.strip_prefix(am_catalog::AUDIO_ART) {
-        return am_local::cover(audio.as_ref());
+        return crate::audio_cover(audio);
     }
     let ns_url = NSString::from_str(address);
     let url = NSURL::URLWithString(&ns_url)?;
