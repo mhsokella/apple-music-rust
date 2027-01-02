@@ -137,7 +137,7 @@ pub async fn prepare_media(
         media_base,
         init,
         tencs,
-        duration: std::time::Duration::from_secs_f64(total_seconds.max(0.0)),
+        duration: duration_from_seconds(total_seconds),
     })
 }
 
@@ -575,10 +575,18 @@ pub fn read_fragment(data: &[u8], start: usize) -> Result<Option<(fmp4::Fragment
     fmp4::parse_fragment(data, start)
 }
 
-/// Total bytes of a media playlist's segments.
+/// Converts summed segment durations to `Duration` without panicking on overflow or `NaN`.
+fn duration_from_seconds(secs: f64) -> Duration {
+    if !secs.is_finite() || secs <= 0.0 {
+        return Duration::ZERO;
+    }
+    Duration::try_from_secs_f64(secs).unwrap_or(Duration::ZERO)
+}
+
+/// Total duration of a media playlist's segments.
 pub fn playlist_bytes(media: &MediaPlaylist) -> std::time::Duration {
     let secs: f64 = media.segments.iter().filter_map(|s| s.duration).sum();
-    std::time::Duration::from_secs_f64(secs)
+    duration_from_seconds(secs)
 }
 
 #[cfg(test)]
@@ -803,5 +811,14 @@ mod tests {
         let tencs = std::collections::HashMap::from([(1, tenc)]);
         let error = decrypt_segment(&raw, &key, &tencs).expect_err("16 of 32 bytes");
         assert!(error.to_string().contains("16 of 32"), "{error}");
+    }
+
+    #[test]
+    fn duration_from_seconds_handles_non_finite_and_overflowing_sums() {
+        assert_eq!(duration_from_seconds(f64::INFINITY), Duration::ZERO);
+        assert_eq!(duration_from_seconds(f64::NAN), Duration::ZERO);
+        assert_eq!(duration_from_seconds(-3.0), Duration::ZERO);
+        assert_eq!(duration_from_seconds(1e308), Duration::ZERO);
+        assert_eq!(duration_from_seconds(2.5), Duration::from_millis(2500));
     }
 }

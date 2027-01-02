@@ -265,7 +265,9 @@ impl StreamPlan {
         let mut elapsed = Duration::ZERO;
         for segment in &media.segments {
             starts.push(elapsed);
-            elapsed += Duration::from_secs_f64(segment.duration.unwrap_or(0.0).max(0.0));
+            let step = Duration::try_from_secs_f64(segment.duration.unwrap_or(0.0).max(0.0))
+                .unwrap_or(Duration::ZERO);
+            elapsed = elapsed.saturating_add(step);
         }
         let total = duration.max(elapsed);
         let cache = ram_cache.as_ref().map(|policy| {

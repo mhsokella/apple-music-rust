@@ -10,8 +10,8 @@ use rust_glass::icon::Icon;
 use crate::pictures::{self, IMAGES};
 use crate::{App, Message, Screen, Task};
 
-pub(crate) const AUDIO: [&str; 9] = [
-    "flac", "m4a", "alac", "mp3", "aac", "wav", "aiff", "ogg", "opus",
+pub(crate) const AUDIO: [&str; 10] = [
+    "flac", "m4a", "alac", "mp3", "aac", "wav", "aiff", "aif", "ogg", "opus",
 ];
 
 /// What is typed in the form.

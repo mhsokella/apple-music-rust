@@ -424,9 +424,10 @@ pub fn parse_senc_entries(
         return Err(AppleError::Manifest("too many senc entries".into()));
     }
     let min_entry_bytes = usize::from(iv_size) + if flags & 0x2 != 0 { 2 } else { 0 };
-    let capacity = (payload.len() - position)
-        .checked_div(min_entry_bytes)
-        .map_or(0, |max| count.min(max));
+    if min_entry_bytes == 0 {
+        return Ok(Vec::new());
+    }
+    let capacity = count.min((payload.len() - position) / min_entry_bytes);
     let mut entries = Vec::with_capacity(capacity);
     for _ in 0..count {
         let mut iv = Vec::new();
@@ -991,5 +992,12 @@ mod tests {
     fn senc_rejects_huge_count_without_panicking() {
         let payload = words(&[0, u32::MAX]);
         assert!(parse_senc_entries(&payload, 0, payload.len(), 8).is_err());
+    }
+
+    #[test]
+    fn senc_with_zero_iv_and_no_subsamples_does_not_allocate_empty_entries() {
+        let payload = words(&[0, 1 << 20]);
+        let entries = parse_senc_entries(&payload, 0, payload.len(), 0).expect("senc");
+        assert!(entries.is_empty());
     }
 }

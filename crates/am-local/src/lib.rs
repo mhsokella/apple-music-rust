@@ -68,12 +68,16 @@ pub enum ScanError {
     NotADirectory(String),
 }
 
-/// Whether an extension is in the allow list.
+/// Whether an extension is in the allow list. `.aif` is another name of `.aiff`, and a
+/// list that was saved before it was known names only the long one.
 pub fn supported(path: &Path, config: &ScanConfig) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|e| e.to_ascii_lowercase())
-        .is_some_and(|e| config.extensions.contains(&e))
+        .is_some_and(|e| {
+            config.extensions.contains(&e)
+                || (e == "aif" && config.extensions.iter().any(|known| known == "aiff"))
+        })
 }
 
 /// Recursively imports every supported file under `folder`.
@@ -345,5 +349,47 @@ mod tests {
             .map(|p| p.file_name().unwrap().to_str().unwrap())
             .collect();
         assert_eq!(names, vec!["a.mp3", "b.flac"]);
+    }
+
+    /// A tenth of a second of silence, 16 bit mono at 44.1 kHz.
+    fn aiff() -> Vec<u8> {
+        let frames = 4_410_u32;
+        let data = frames * 2;
+        let mut bytes = b"FORM".to_vec();
+        bytes.extend((4 + 26 + 16 + data).to_be_bytes());
+        bytes.extend(b"AIFFCOMM");
+        bytes.extend(18_u32.to_be_bytes());
+        bytes.extend(1_u16.to_be_bytes());
+        bytes.extend(frames.to_be_bytes());
+        bytes.extend(16_u16.to_be_bytes());
+        // 44100 as an 80-bit float.
+        bytes.extend([0x40, 0x0E, 0xAC, 0x44, 0, 0, 0, 0, 0, 0]);
+        bytes.extend(b"SSND");
+        bytes.extend((8 + data).to_be_bytes());
+        bytes.extend([0; 8]);
+        bytes.resize(bytes.len() + data as usize, 0);
+        bytes
+    }
+
+    #[tokio::test]
+    async fn an_aif_is_scanned_like_an_aiff() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        std::fs::write(dir.path().join("long.aiff"), aiff()).expect("write");
+        std::fs::write(dir.path().join("short.AIF"), aiff()).expect("write");
+
+        let db = Db::open_memory().await.expect("db");
+        let report = scan_folder(&db, dir.path(), &ScanConfig::default())
+            .await
+            .expect("scan");
+        assert_eq!(report.imported, 2);
+        let rows = db.list_local_tracks().await.expect("rows");
+        assert!(rows
+            .iter()
+            .all(|row| row.codec == Codec::Pcm && row.sample_rate == 44_100));
+
+        // Who takes AIFF out of the list means both names.
+        let mut config = ScanConfig::default();
+        config.extensions.retain(|known| known != "aiff");
+        assert!(!supported(Path::new("a.aif"), &config));
     }
 }
