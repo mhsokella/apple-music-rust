@@ -135,7 +135,13 @@ impl Reverb {
             }
             let read = |at: usize, frame: &[u8]| {
                 let at = at * 4;
-                f32::from_le_bytes([frame[at], frame[at + 1], frame[at + 2], frame[at + 3]])
+                let sample =
+                    f32::from_le_bytes([frame[at], frame[at + 1], frame[at + 2], frame[at + 3]]);
+                if sample.is_finite() {
+                    sample
+                } else {
+                    0.0
+                }
             };
             let left = read(0, frame);
             let right = if channels > 1 { read(1, frame) } else { left };
@@ -322,5 +328,22 @@ mod tests {
         let steps = out.windows(2).map(|w| (w[1].0 - w[0].0).abs());
         // The wave alone moves by 0.013.
         assert!(steps.fold(0f32, f32::max) < 0.05);
+    }
+
+    #[test]
+    fn non_finite_input_does_not_poison_delay_lines() {
+        let mut reverb = Reverb::default();
+        let mut sound = vec![
+            (f32::NAN, f32::INFINITY),
+            (f32::NEG_INFINITY, f32::NAN),
+            (0.0, 0.0),
+        ];
+        sound.extend(
+            (0..RATE as usize)
+                .map(|i| (std::f32::consts::TAU * 220.0 * i as f32 / RATE as f32).sin() * 0.25)
+                .map(|x| (x, x)),
+        );
+        let out = run(&mut reverb, &sound, 0.8);
+        assert!(out.iter().all(|(l, r)| l.is_finite() && r.is_finite()));
     }
 }
