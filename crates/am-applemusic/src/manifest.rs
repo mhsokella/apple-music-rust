@@ -284,7 +284,11 @@ pub fn parse_media(text: &str) -> MediaPlaylist {
             continue;
         }
         if let Some(rest) = line.strip_prefix("#EXTINF:") {
-            pending_duration = rest.split(',').next().and_then(|v| v.parse().ok());
+            pending_duration = rest
+                .split(',')
+                .next()
+                .and_then(|v| v.trim().parse::<f64>().ok())
+                .filter(|d| d.is_finite() && *d >= 0.0);
             continue;
         }
         if !line.starts_with('#') {
@@ -654,5 +658,24 @@ mod tests {
             playlist.segments[2].key.as_deref(),
             Some("skd://itunes.apple.com/p2;c23")
         );
+    }
+
+    #[test]
+    fn extinf_rejects_non_finite_and_negative_durations() {
+        let text = "#EXTM3U
+            #EXTINF:inf,
+a.mp4
+            #EXTINF:NaN,
+b.mp4
+            #EXTINF:-5.0,
+c.mp4
+            #EXTINF:4.5,
+d.mp4
+";
+        let playlist = parse_media(text);
+        assert_eq!(playlist.segments[0].duration, None);
+        assert_eq!(playlist.segments[1].duration, None);
+        assert_eq!(playlist.segments[2].duration, None);
+        assert_eq!(playlist.segments[3].duration, Some(4.5));
     }
 }
